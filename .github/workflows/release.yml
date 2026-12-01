@@ -2,10 +2,6 @@ name: Release
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
-  artifact-metadata: write
-  packages: write
 
 concurrency:
   group: release
@@ -24,16 +20,150 @@ jobs:
     with:
       require_approval: true
 
-  publish:
-    name: Build & Publish Release Images
+  build-arch:
+    name: Build & Smoke Test (${{ matrix.arch }})
     needs: preflight
-    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          df -h
+
+      - name: Build native architecture images
+        env:
+          TAG: "${{ needs.preflight.outputs.release_tag }}-${{ matrix.arch }}"
+          PUSH: "false"
+          PLATFORMS: "linux/${{ matrix.arch }}"
+          GHCR_REPO: "ghcr.io/opensandbox-group/opensandbox"
+          OCI_VERSION: "${{ needs.preflight.outputs.release_tag }}"
+          OCI_REVISION: "${{ github.sha }}"
+        run: ./build.sh
+
+      - name: Run kernel smoke test
+        env:
+          ARCH_TAG: "${{ needs.preflight.outputs.release_tag }}-${{ matrix.arch }}"
+        run: ./tests/smoke_test.sh "opensandbox/code-interpreter:${ARCH_TAG}"
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push per-architecture images and record digests
+        env:
+          ARCH: "${{ matrix.arch }}"
+          ARCH_TAG: "${{ needs.preflight.outputs.release_tag }}-${{ matrix.arch }}"
+        run: |
+          set -euo pipefail
+
+          acr_prefix="sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox"
+          ghcr_prefix="ghcr.io/opensandbox-group/opensandbox"
+
+          push_and_inspect() {
+            local local_ref="$1"
+            local inspect_ref="$2"
+            local digest=""
+            docker push "${local_ref}"
+            digest="$(docker buildx imagetools inspect "${inspect_ref}" --format '{{.Manifest.Digest}}')"
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid digest '${digest}' for ${inspect_ref}"
+              exit 1
+            fi
+            printf '%s\n' "${digest}"
+          }
+
+          base_dockerhub_digest="$(push_and_inspect \
+            "opensandbox/code-interpreter-base:${ARCH_TAG}" \
+            "docker.io/opensandbox/code-interpreter-base:${ARCH_TAG}")"
+          base_acr_digest="$(push_and_inspect \
+            "${acr_prefix}/code-interpreter-base:${ARCH_TAG}" \
+            "${acr_prefix}/code-interpreter-base:${ARCH_TAG}")"
+          base_ghcr_digest="$(push_and_inspect \
+            "${ghcr_prefix}/code-interpreter-base:${ARCH_TAG}" \
+            "${ghcr_prefix}/code-interpreter-base:${ARCH_TAG}")"
+
+          main_dockerhub_digest="$(push_and_inspect \
+            "opensandbox/code-interpreter:${ARCH_TAG}" \
+            "docker.io/opensandbox/code-interpreter:${ARCH_TAG}")"
+          main_acr_digest="$(push_and_inspect \
+            "${acr_prefix}/code-interpreter:${ARCH_TAG}" \
+            "${acr_prefix}/code-interpreter:${ARCH_TAG}")"
+          main_ghcr_digest="$(push_and_inspect \
+            "${ghcr_prefix}/code-interpreter:${ARCH_TAG}" \
+            "${ghcr_prefix}/code-interpreter:${ARCH_TAG}")"
+
+          jq -n \
+            --arg arch "${ARCH}" \
+            --arg tag "${ARCH_TAG}" \
+            --arg base_dockerhub "${base_dockerhub_digest}" \
+            --arg base_acr "${base_acr_digest}" \
+            --arg base_ghcr "${base_ghcr_digest}" \
+            --arg main_dockerhub "${main_dockerhub_digest}" \
+            --arg main_acr "${main_acr_digest}" \
+            --arg main_ghcr "${main_ghcr_digest}" \
+            '{
+              arch: $arch,
+              tag: $tag,
+              base: {dockerhub: $base_dockerhub, acr: $base_acr, ghcr: $base_ghcr},
+              main: {dockerhub: $main_dockerhub, acr: $main_acr, ghcr: $main_ghcr}
+            }' > "digests-${ARCH}.json"
+
+          cat "digests-${ARCH}.json"
+
+      - name: Upload architecture digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests-${{ matrix.arch }}.json
+          retention-days: 7
+
+  publish:
+    name: Publish Multi-Arch Manifests, Sign, Attest & Release
+    needs: [preflight, build-arch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -61,115 +191,336 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
-          sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
-          df -h
+      - name: Download architecture digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: release-digests
 
-      - name: Build and push release images
-        id: build
+      - name: Assemble and push multi-arch manifests
+        id: manifests
         env:
-          TAG: ${{ needs.preflight.outputs.release_tag }}
-          PUSH: "true"
-          GHCR_REPO: ghcr.io/opensandbox-group/opensandbox
-          BUILD_METADATA_FILE: ${{ runner.temp }}/code-interpreter-metadata.json
-          BASE_BUILD_METADATA_FILE: ${{ runner.temp }}/code-interpreter-base-metadata.json
+          RELEASE_TAG: "${{ needs.preflight.outputs.release_tag }}"
+          IS_PRERELEASE: "${{ needs.preflight.outputs.is_prerelease }}"
         run: |
-          ./build.sh
+          set -euo pipefail
 
-          BASE_DIGEST="$(jq -r '."containerimage.digest" // empty' "$BASE_BUILD_METADATA_FILE")"
-          if [[ -z "$BASE_DIGEST" ]]; then
-            echo "Unable to resolve base image digest from $BASE_BUILD_METADATA_FILE" >&2
-            cat "$BASE_BUILD_METADATA_FILE" >&2 || true
-            exit 1
-          fi
+          amd64_json="release-digests/digests-amd64/digests-amd64.json"
+          arm64_json="release-digests/digests-arm64/digests-arm64.json"
 
-          MAIN_DIGEST="$(jq -r '."containerimage.digest" // empty' "$BUILD_METADATA_FILE")"
-          if [[ -z "$MAIN_DIGEST" ]]; then
-            echo "Unable to resolve main image digest from $BUILD_METADATA_FILE" >&2
-            cat "$BUILD_METADATA_FILE" >&2 || true
-            exit 1
-          fi
+          base_dockerhub="docker.io/opensandbox/code-interpreter-base"
+          base_acr="sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/code-interpreter-base"
+          base_ghcr="ghcr.io/opensandbox-group/opensandbox/code-interpreter-base"
+          main_dockerhub="docker.io/opensandbox/code-interpreter"
+          main_acr="sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/code-interpreter"
+          main_ghcr="ghcr.io/opensandbox-group/opensandbox/code-interpreter"
 
-          echo "base_digest=${BASE_DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "main_digest=${MAIN_DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "base_dockerhub=docker.io/opensandbox/code-interpreter-base" >> "$GITHUB_OUTPUT"
-          echo "base_acr=sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/code-interpreter-base" >> "$GITHUB_OUTPUT"
-          echo "base_ghcr=${GHCR_REPO}/code-interpreter-base" >> "$GITHUB_OUTPUT"
-          echo "main_dockerhub=docker.io/opensandbox/code-interpreter" >> "$GITHUB_OUTPUT"
-          echo "main_acr=sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/code-interpreter" >> "$GITHUB_OUTPUT"
-          echo "main_ghcr=${GHCR_REPO}/code-interpreter" >> "$GITHUB_OUTPUT"
+          merge_and_verify() {
+            local repo="$1"
+            local amd64_digest="$2"
+            local arm64_digest="$3"
+            local tag_args=(-t "${repo}:${RELEASE_TAG}")
+            local multi_digest=""
+            local latest_digest=""
+
+            if [[ "${IS_PRERELEASE}" == "false" ]]; then
+              tag_args+=(-t "${repo}:latest")
+            fi
+
+            docker buildx imagetools create \
+              "${tag_args[@]}" \
+              "${repo}@${amd64_digest}" \
+              "${repo}@${arm64_digest}"
+
+            multi_digest="$(docker buildx imagetools inspect "${repo}:${RELEASE_TAG}" --format '{{.Manifest.Digest}}')"
+            if [[ ! "${multi_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid multi-arch digest '${multi_digest}' for ${repo}:${RELEASE_TAG}"
+              exit 1
+            fi
+
+            if [[ "${IS_PRERELEASE}" == "false" ]]; then
+              latest_digest="$(docker buildx imagetools inspect "${repo}:latest" --format '{{.Manifest.Digest}}')"
+              if [[ "${latest_digest}" != "${multi_digest}" ]]; then
+                echo "::error::${repo}:latest digest (${latest_digest}) does not match ${RELEASE_TAG} (${multi_digest})"
+                exit 1
+              fi
+            fi
+
+            printf '%s\n' "${multi_digest}"
+          }
+
+          base_amd64_dockerhub="$(jq -r '.base.dockerhub' "${amd64_json}")"
+          base_arm64_dockerhub="$(jq -r '.base.dockerhub' "${arm64_json}")"
+          base_amd64_acr="$(jq -r '.base.acr' "${amd64_json}")"
+          base_arm64_acr="$(jq -r '.base.acr' "${arm64_json}")"
+          base_amd64_ghcr="$(jq -r '.base.ghcr' "${amd64_json}")"
+          base_arm64_ghcr="$(jq -r '.base.ghcr' "${arm64_json}")"
+
+          main_amd64_dockerhub="$(jq -r '.main.dockerhub' "${amd64_json}")"
+          main_arm64_dockerhub="$(jq -r '.main.dockerhub' "${arm64_json}")"
+          main_amd64_acr="$(jq -r '.main.acr' "${amd64_json}")"
+          main_arm64_acr="$(jq -r '.main.acr' "${arm64_json}")"
+          main_amd64_ghcr="$(jq -r '.main.ghcr' "${amd64_json}")"
+          main_arm64_ghcr="$(jq -r '.main.ghcr' "${arm64_json}")"
+
+          base_dockerhub_digest="$(merge_and_verify "${base_dockerhub}" "${base_amd64_dockerhub}" "${base_arm64_dockerhub}")"
+          base_acr_digest="$(merge_and_verify "${base_acr}" "${base_amd64_acr}" "${base_arm64_acr}")"
+          base_ghcr_digest="$(merge_and_verify "${base_ghcr}" "${base_amd64_ghcr}" "${base_arm64_ghcr}")"
+
+          main_dockerhub_digest="$(merge_and_verify "${main_dockerhub}" "${main_amd64_dockerhub}" "${main_arm64_dockerhub}")"
+          main_acr_digest="$(merge_and_verify "${main_acr}" "${main_amd64_acr}" "${main_arm64_acr}")"
+          main_ghcr_digest="$(merge_and_verify "${main_ghcr}" "${main_amd64_ghcr}" "${main_arm64_ghcr}")"
+
+          {
+            echo "base_dockerhub=${base_dockerhub}"
+            echo "base_acr=${base_acr}"
+            echo "base_ghcr=${base_ghcr}"
+            echo "main_dockerhub=${main_dockerhub}"
+            echo "main_acr=${main_acr}"
+            echo "main_ghcr=${main_ghcr}"
+            echo "base_dockerhub_digest=${base_dockerhub_digest}"
+            echo "base_acr_digest=${base_acr_digest}"
+            echo "base_ghcr_digest=${base_ghcr_digest}"
+            echo "main_dockerhub_digest=${main_dockerhub_digest}"
+            echo "main_acr_digest=${main_acr_digest}"
+            echo "main_ghcr_digest=${main_ghcr_digest}"
+            echo "base_amd64_digest=${base_amd64_dockerhub}"
+            echo "base_arm64_digest=${base_arm64_dockerhub}"
+            echo "main_amd64_digest=${main_amd64_dockerhub}"
+            echo "main_arm64_digest=${main_arm64_dockerhub}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Sign release images with Cosign
         env:
-          BASE_DIGEST: ${{ steps.build.outputs.base_digest }}
-          BASE_DOCKERHUB: ${{ steps.build.outputs.base_dockerhub }}
-          BASE_ACR: ${{ steps.build.outputs.base_acr }}
-          BASE_GHCR: ${{ steps.build.outputs.base_ghcr }}
-          MAIN_DIGEST: ${{ steps.build.outputs.main_digest }}
-          MAIN_DOCKERHUB: ${{ steps.build.outputs.main_dockerhub }}
-          MAIN_ACR: ${{ steps.build.outputs.main_acr }}
-          MAIN_GHCR: ${{ steps.build.outputs.main_ghcr }}
+          BASE_DOCKERHUB: "${{ steps.manifests.outputs.base_dockerhub }}"
+          BASE_ACR: "${{ steps.manifests.outputs.base_acr }}"
+          BASE_GHCR: "${{ steps.manifests.outputs.base_ghcr }}"
+          MAIN_DOCKERHUB: "${{ steps.manifests.outputs.main_dockerhub }}"
+          MAIN_ACR: "${{ steps.manifests.outputs.main_acr }}"
+          MAIN_GHCR: "${{ steps.manifests.outputs.main_ghcr }}"
+          BASE_DOCKERHUB_DIGEST: "${{ steps.manifests.outputs.base_dockerhub_digest }}"
+          BASE_ACR_DIGEST: "${{ steps.manifests.outputs.base_acr_digest }}"
+          BASE_GHCR_DIGEST: "${{ steps.manifests.outputs.base_ghcr_digest }}"
+          MAIN_DOCKERHUB_DIGEST: "${{ steps.manifests.outputs.main_dockerhub_digest }}"
+          MAIN_ACR_DIGEST: "${{ steps.manifests.outputs.main_acr_digest }}"
+          MAIN_GHCR_DIGEST: "${{ steps.manifests.outputs.main_ghcr_digest }}"
         run: |
           set -euo pipefail
           echo "Signing base images..."
           cosign sign --yes \
-            "${BASE_DOCKERHUB}@${BASE_DIGEST}" \
-            "${BASE_ACR}@${BASE_DIGEST}" \
-            "${BASE_GHCR}@${BASE_DIGEST}"
+            "${BASE_DOCKERHUB}@${BASE_DOCKERHUB_DIGEST}" \
+            "${BASE_ACR}@${BASE_ACR_DIGEST}" \
+            "${BASE_GHCR}@${BASE_GHCR_DIGEST}"
 
           echo "Signing main images..."
           cosign sign --yes \
-            "${MAIN_DOCKERHUB}@${MAIN_DIGEST}" \
-            "${MAIN_ACR}@${MAIN_DIGEST}" \
-            "${MAIN_GHCR}@${MAIN_DIGEST}"
+            "${MAIN_DOCKERHUB}@${MAIN_DOCKERHUB_DIGEST}" \
+            "${MAIN_ACR}@${MAIN_ACR_DIGEST}" \
+            "${MAIN_GHCR}@${MAIN_GHCR_DIGEST}"
 
       - name: Attest base image (DockerHub)
         uses: actions/attest@v4
         with:
-          subject-name: ${{ steps.build.outputs.base_dockerhub }}
-          subject-digest: ${{ steps.build.outputs.base_digest }}
+          subject-name: ${{ steps.manifests.outputs.base_dockerhub }}
+          subject-digest: ${{ steps.manifests.outputs.base_dockerhub_digest }}
           push-to-registry: true
           create-storage-record: false
 
       - name: Attest base image (ACR)
         uses: actions/attest@v4
         with:
-          subject-name: ${{ steps.build.outputs.base_acr }}
-          subject-digest: ${{ steps.build.outputs.base_digest }}
+          subject-name: ${{ steps.manifests.outputs.base_acr }}
+          subject-digest: ${{ steps.manifests.outputs.base_acr_digest }}
           push-to-registry: true
           create-storage-record: false
 
       - name: Attest base image (GHCR)
         uses: actions/attest@v4
         with:
-          subject-name: ${{ steps.build.outputs.base_ghcr }}
-          subject-digest: ${{ steps.build.outputs.base_digest }}
+          subject-name: ${{ steps.manifests.outputs.base_ghcr }}
+          subject-digest: ${{ steps.manifests.outputs.base_ghcr_digest }}
           push-to-registry: true
           create-storage-record: false
 
       - name: Attest main image (DockerHub)
         uses: actions/attest@v4
         with:
-          subject-name: ${{ steps.build.outputs.main_dockerhub }}
-          subject-digest: ${{ steps.build.outputs.main_digest }}
+          subject-name: ${{ steps.manifests.outputs.main_dockerhub }}
+          subject-digest: ${{ steps.manifests.outputs.main_dockerhub_digest }}
           push-to-registry: true
           create-storage-record: false
 
       - name: Attest main image (ACR)
         uses: actions/attest@v4
         with:
-          subject-name: ${{ steps.build.outputs.main_acr }}
-          subject-digest: ${{ steps.build.outputs.main_digest }}
+          subject-name: ${{ steps.manifests.outputs.main_acr }}
+          subject-digest: ${{ steps.manifests.outputs.main_acr_digest }}
           push-to-registry: true
           create-storage-record: false
 
       - name: Attest main image (GHCR)
         uses: actions/attest@v4
         with:
-          subject-name: ${{ steps.build.outputs.main_ghcr }}
-          subject-digest: ${{ steps.build.outputs.main_digest }}
+          subject-name: ${{ steps.manifests.outputs.main_ghcr }}
+          subject-digest: ${{ steps.manifests.outputs.main_ghcr_digest }}
           push-to-registry: true
           create-storage-record: false
+
+      - name: Verify anonymous registry pullability
+        env:
+          RELEASE_TAG: "${{ needs.preflight.outputs.release_tag }}"
+          IS_PRERELEASE: "${{ needs.preflight.outputs.is_prerelease }}"
+          MAIN_DOCKERHUB: "${{ steps.manifests.outputs.main_dockerhub }}"
+          MAIN_ACR: "${{ steps.manifests.outputs.main_acr }}"
+        run: |
+          set -euo pipefail
+
+          anon_docker_config="$(mktemp -d)"
+          trap 'rm -rf "${anon_docker_config}"' EXIT
+
+          DOCKER_CONFIG="${anon_docker_config}" docker buildx imagetools inspect "${MAIN_DOCKERHUB}:${RELEASE_TAG}" >/dev/null
+          DOCKER_CONFIG="${anon_docker_config}" docker buildx imagetools inspect "${MAIN_ACR}:${RELEASE_TAG}" >/dev/null
+          if [[ "${IS_PRERELEASE}" == "false" ]]; then
+            DOCKER_CONFIG="${anon_docker_config}" docker buildx imagetools inspect "${MAIN_DOCKERHUB}:latest" >/dev/null
+            DOCKER_CONFIG="${anon_docker_config}" docker buildx imagetools inspect "${MAIN_ACR}:latest" >/dev/null
+          fi
+          echo "Verified anonymous DockerHub and ACR manifest inspection."
+
+          ghcr_warnings=0
+          for img in code-interpreter-base code-interpreter; do
+            status_code="$(curl -sS -o /dev/null -w '%{http_code}' \
+              -H 'Authorization: Bearer QQ==' \
+              -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+              "https://ghcr.io/v2/opensandbox-group/opensandbox/${img}/manifests/${RELEASE_TAG}")"
+            if [[ "${status_code}" == "200" ]]; then
+              echo "GHCR anonymous pull check passed for opensandbox/${img}:${RELEASE_TAG} (HTTP 200)."
+            else
+              ghcr_warnings=1
+              echo "::warning::GHCR anonymous manifest check for opensandbox/${img}:${RELEASE_TAG} returned HTTP ${status_code}. Ensure package visibility is set to Public under https://github.com/orgs/opensandbox-group/packages."
+            fi
+          done
+
+          if [[ "${ghcr_warnings}" -ne 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### GHCR visibility check"
+              echo
+              echo "Anonymous pull probe returned non-200 for one or more GHCR packages. For a first-time release, set package visibility to **Public** under https://github.com/orgs/opensandbox-group/packages."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+          RELEASE_TAG: "${{ needs.preflight.outputs.release_tag }}"
+          IS_PRERELEASE: "${{ needs.preflight.outputs.is_prerelease }}"
+          BASE_DOCKERHUB: "${{ steps.manifests.outputs.base_dockerhub }}"
+          BASE_ACR: "${{ steps.manifests.outputs.base_acr }}"
+          BASE_GHCR: "${{ steps.manifests.outputs.base_ghcr }}"
+          MAIN_DOCKERHUB: "${{ steps.manifests.outputs.main_dockerhub }}"
+          MAIN_ACR: "${{ steps.manifests.outputs.main_acr }}"
+          MAIN_GHCR: "${{ steps.manifests.outputs.main_ghcr }}"
+          BASE_DOCKERHUB_DIGEST: "${{ steps.manifests.outputs.base_dockerhub_digest }}"
+          BASE_ACR_DIGEST: "${{ steps.manifests.outputs.base_acr_digest }}"
+          BASE_GHCR_DIGEST: "${{ steps.manifests.outputs.base_ghcr_digest }}"
+          MAIN_DOCKERHUB_DIGEST: "${{ steps.manifests.outputs.main_dockerhub_digest }}"
+          MAIN_ACR_DIGEST: "${{ steps.manifests.outputs.main_acr_digest }}"
+          MAIN_GHCR_DIGEST: "${{ steps.manifests.outputs.main_ghcr_digest }}"
+          BASE_AMD64_DIGEST: "${{ steps.manifests.outputs.base_amd64_digest }}"
+          BASE_ARM64_DIGEST: "${{ steps.manifests.outputs.base_arm64_digest }}"
+          MAIN_AMD64_DIGEST: "${{ steps.manifests.outputs.main_amd64_digest }}"
+          MAIN_ARM64_DIGEST: "${{ steps.manifests.outputs.main_arm64_digest }}"
+        run: |
+          set -euo pipefail
+
+          notes_file="$(mktemp)"
+          trap 'rm -f "${notes_file}"' EXIT
+
+          python3 - <<'PY' > "${notes_file}"
+          import os
+          import textwrap
+
+          tag = os.environ["RELEASE_TAG"]
+          is_pre = os.environ["IS_PRERELEASE"] == "true"
+          latest_note = (
+              "Prerelease: `:latest` was not modified."
+              if is_pre
+              else f"Stable release: `:latest` was updated to match `{tag}` across all registries."
+          )
+
+          main_dh = os.environ["MAIN_DOCKERHUB"]
+          main_dh_dig = os.environ["MAIN_DOCKERHUB_DIGEST"]
+          main_acr = os.environ["MAIN_ACR"]
+          main_acr_dig = os.environ["MAIN_ACR_DIGEST"]
+          main_ghcr = os.environ["MAIN_GHCR"]
+          main_ghcr_dig = os.environ["MAIN_GHCR_DIGEST"]
+          base_dh = os.environ["BASE_DOCKERHUB"]
+          base_dh_dig = os.environ["BASE_DOCKERHUB_DIGEST"]
+          base_acr = os.environ["BASE_ACR"]
+          base_acr_dig = os.environ["BASE_ACR_DIGEST"]
+          base_ghcr = os.environ["BASE_GHCR"]
+          base_ghcr_dig = os.environ["BASE_GHCR_DIGEST"]
+          main_amd64_dig = os.environ["MAIN_AMD64_DIGEST"]
+          main_arm64_dig = os.environ["MAIN_ARM64_DIGEST"]
+          base_amd64_dig = os.environ["BASE_AMD64_DIGEST"]
+          base_arm64_dig = os.environ["BASE_ARM64_DIGEST"]
+
+          notes = textwrap.dedent(f"""\
+              ## OpenSandbox Code Interpreter {tag}
+
+              {latest_note}
+
+              ### Multi-Arch Images (`linux/amd64`, `linux/arm64`)
+
+              | Image | Registry | Reference | Digest |
+              |:---|:---|:---|:---|
+              | `code-interpreter` | Docker Hub | `{main_dh}:{tag}` | `{main_dh_dig}` |
+              | `code-interpreter` | Alibaba Cloud ACR | `{main_acr}:{tag}` | `{main_acr_dig}` |
+              | `code-interpreter` | GHCR | `{main_ghcr}:{tag}` | `{main_ghcr_dig}` |
+              | `code-interpreter-base` | Docker Hub | `{base_dh}:{tag}` | `{base_dh_dig}` |
+              | `code-interpreter-base` | Alibaba Cloud ACR | `{base_acr}:{tag}` | `{base_acr_dig}` |
+              | `code-interpreter-base` | GHCR | `{base_ghcr}:{tag}` | `{base_ghcr_dig}` |
+
+              ### Per-Architecture Tags (Docker Hub)
+
+              - `{main_dh}:{tag}-amd64` (`{main_amd64_dig}`)
+              - `{main_dh}:{tag}-arm64` (`{main_arm64_dig}`)
+              - `{base_dh}:{tag}-amd64` (`{base_amd64_dig}`)
+              - `{base_dh}:{tag}-arm64` (`{base_arm64_dig}`)
+
+              ### Verification
+
+              ```bash
+              cosign verify \\
+                --certificate-identity-regexp '^https://github\\.com/opensandbox-group/sandbox-images/\\.github/workflows/release\\.yml@refs/tags/{tag}$' \\
+                --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
+                {main_dh}@{main_dh_dig}
+
+              gh attestation verify oci://{main_dh}@{main_dh_dig} \\
+                --repo opensandbox-group/sandbox-images
+              ```
+
+              ### Versioning & Compatibility
+
+              `sandbox-images` uses independent semantic versioning (`vX.Y.Z`) decoupled from OpenSandbox platform/SDK `release-*` tags. See the [compatibility matrix](https://github.com/opensandbox-group/sandbox-images#independent-versioning--opensandbox-compatibility) in the README.
+          """)
+          print(notes, end="")
+          PY
+
+          release_flags=()
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            release_flags+=(--prerelease --latest=false)
+          else
+            release_flags+=(--prerelease=false --latest)
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_TAG}" \
+              --title "Code Interpreter ${RELEASE_TAG}" \
+              --notes-file "${notes_file}" \
+              "${release_flags[@]}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              --title "Code Interpreter ${RELEASE_TAG}" \
+              --notes-file "${notes_file}" \
+              "${release_flags[@]}"
+          fi

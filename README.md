@@ -205,6 +205,8 @@ The `./build.sh` script automates building both base and main images sequentiall
 | `PLATFORMS` | Empty (host) on local; `linux/amd64,linux/arm64` on publish | Target platform(s) |
 | `GHCR_REPO` | `""` | Optional GHCR prefix (e.g. `ghcr.io/opensandbox-group/opensandbox`) |
 | `APT_MIRROR` | `""` | Optional Ubuntu APT mirror host (e.g. `mirrors.aliyun.com`); empty keeps the default Ubuntu sources |
+| `OCI_VERSION` | `""` | Optional `org.opencontainers.image.version` label |
+| `OCI_REVISION` | `""` | Optional `org.opencontainers.image.revision` label |
 | `BUILD_METADATA_FILE` | `build/code-interpreter-image-metadata.json` | Main image metadata JSON destination |
 | `BASE_BUILD_METADATA_FILE` | `build/code-interpreter-base-image-metadata.json` | Base image metadata JSON destination |
 
@@ -259,11 +261,23 @@ The repository CI workflow (`.github/workflows/ci.yml`) runs on pushes and pull 
 
 ## Release Process & Security
 
+### Independent Versioning & OpenSandbox Compatibility
+
+`sandbox-images` uses its own semantic version tags (`vX.Y.Z`, e.g., `v1.2.0`) that are **independent** of OpenSandbox platform/SDK `release-*` versions (such as `release-1.2.0`, `release-1.2.1`, or `release-1.3.0`). Platform releases ship control-plane components (`server`, `execd`, `ingress`, `egress`, `controller`, etc.), whereas `code-interpreter` is built and versioned separately in this repository.
+
+| `code-interpreter` Tag | Compatible OpenSandbox Platform / `execd` | Notes |
+|:---|:---|:---|
+| `v1.1.0` | `1.1.x` – `1.2.x` | Legacy fixed default `JUPYTER_TOKEN` fallback; lacks OSEP-0018 init hardening |
+| `v1.2.0`+ | `1.2.1`+ / `1.3.0`+ | Standalone per-container random Jupyter token discovery (pair with `execd` from [OpenSandbox#2448](https://github.com/opensandbox-group/OpenSandbox/pull/2448)+ or pass an explicit `JUPYTER_TOKEN`), OSEP-0018 `execd_run_as_init` support, checksum-verified downloads, and `iproute2` |
+
 ### Release Triggering & Semver Policy
 
-- **Explicit Tags**: Releases are published by pushing a tag matching `vX.Y.Z` (e.g. `v1.0.0`, with optional prerelease suffix `v1.0.0-rc.1`) or manually triggering `workflow_dispatch` on an existing version tag.
-- **No Automatic `:latest`**: Release workflows publish only the explicit semantic version tag. No mutable public `:latest` tags are overwritten as part of the migration.
-- **Tag Validation & Preflight**: Preflight validates that the git ref is a semantic version tag and verifies commit reachability from `origin/main` (`scripts/release/verify-release-ref.sh`) before release approval or build.
+- **Explicit Tags**: Releases are published by pushing a tag matching `vX.Y.Z` (e.g., `v1.2.0`, with optional prerelease suffix `v1.2.0-rc.1`) or manually triggering `workflow_dispatch` on an existing version tag.
+- **Stable vs. Prerelease `:latest` Policy**:
+  - **Stable releases** (`vX.Y.Z`) publish multi-arch `vX.Y.Z`, per-arch `vX.Y.Z-amd64` / `vX.Y.Z-arm64`, update `:latest` to the exact same multi-arch manifest digest across Docker Hub, ACR, and GHCR, and create/update a GitHub Release marked as Latest.
+  - **Prereleases** (`vX.Y.Z-rc.1`, etc.) publish only the explicit prerelease tags, mark the GitHub Release as prerelease, and never modify `:latest`.
+- **Native Dual-Arch Pipeline**: Releases build and run `./tests/smoke_test.sh` natively on `amd64` (`ubuntu-latest`) and `arm64` (`ubuntu-24.04-arm`) before pushing per-arch images, then assemble the multi-arch OCI manifest index, sign with Cosign, generate GitHub attestations, verify anonymous pullability, and publish the GitHub Release.
+- **Tag Validation & Preflight**: Preflight validates that the git ref is a semantic version tag, derives `is_prerelease`, and verifies commit reachability from `origin/main` (`scripts/release/verify-release-ref.sh`) before release approval or build.
 - **Concurrency**: Concurrency is locked to `group: release, cancel-in-progress: false` to prevent overlapping deployments.
 
 ### Required Repository Secrets & Environment
@@ -271,8 +285,8 @@ The repository CI workflow (`.github/workflows/ci.yml`) runs on pushes and pull 
 1. **Repository Secrets**:
    - `DOCKERHUB_USERNAME`, `DOCKERHUB_PASSWORD`: Docker Hub credentials
    - `ACR_USERNAME`, `ACR_PASSWORD`: Alibaba Cloud Container Registry credentials
-2. **GHCR Permissions**:
-   - Uses `GITHUB_TOKEN` with `packages: write` permission. Existing GHCR packages must also grant this repository Actions write access.
+2. **GHCR Permissions & Public Visibility**:
+   - Uses `GITHUB_TOKEN` with `packages: write` permission. Dockerfiles set `org.opencontainers.image.source=https://github.com/opensandbox-group/sandbox-images` so GHCR packages link to this public repository. Existing GHCR packages must grant this repository Actions write access, and package visibility must be set to **Public** under the organization's package settings for anonymous pulls.
 3. **Protected Environment**:
    - A GitHub Environment named `release` must be configured with required reviewers to approve releases.
 
@@ -312,7 +326,7 @@ The core OpenSandbox repository consumes `code-interpreter` releases by updating
 │   └── workflows/
 │       ├── ci.yml                      # CI: lint, regression, native dual-arch build & smoke test
 │       ├── release-preflight.yml       # Release semver validation, preflight & approval gate
-│       └── release.yml                 # Multiarch build, push, cosign sign & attest
+│       └── release.yml                 # Native dual-arch build, smoke test, manifest merge, sign, attest & release
 ├── scripts/
 │   ├── code-interpreter-env.sh         # Language runtime version switching script
 │   ├── code-interpreter.sh             # Container entrypoint and Jupyter startup
