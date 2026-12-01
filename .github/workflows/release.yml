@@ -520,6 +520,7 @@ jobs:
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release edit "${RELEASE_TAG}" \
+              --draft=false \
               --title "Code Interpreter ${RELEASE_TAG}" \
               --notes-file "${notes_file}" \
               "${release_flags[@]}"
