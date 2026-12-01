@@ -46,7 +46,7 @@ RUN set -euxo pipefail; \
         if [ "${#sources[@]}" -eq 0 ]; then \
             echo "APT_MIRROR requires a supported APT source file" >&2; exit 1; \
         fi; \
-        sed -i "s|archive.ubuntu.com|${APT_MIRROR}|g; s|security.ubuntu.com|${APT_MIRROR}|g; s|ports.ubuntu.com|${APT_MIRROR}|g" "${sources[@]}"; \
+        sed -i "s|://archive\.ubuntu\.com/|://${APT_MIRROR}/|g; s|://security\.ubuntu\.com/|://${APT_MIRROR}/|g; s|://ports\.ubuntu\.com/|://${APT_MIRROR}/|g" "${sources[@]}"; \
     fi; \
     ARCH_TAG="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     if [ "${ARCH_TAG}" = "amd64" ]; then \
