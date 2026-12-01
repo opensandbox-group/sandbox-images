@@ -122,7 +122,7 @@ RUN set -euo pipefail; \
 
 # 5. Install Node.js (18, 20, 22)
 RUN set -euo pipefail; \
-    mkdir -p "${NODE_ROOT}" && \
+    mkdir -p "${NODE_ROOT}"; \
     ARCH_TAG="${TARGETARCH}"; \
     if [ -z "${ARCH_TAG}" ]; then \
       case "$(uname -m)" in \
@@ -147,22 +147,22 @@ RUN set -euo pipefail; \
           "${NODE_V22}:${NODE_V22_SHA256_ARM64}" \
         ) ;; \
       *) echo "Unsupported architecture: ${ARCH_TAG}" >&2; exit 1 ;; \
-    esac && \
-    cd "${NODE_ROOT}" && \
+    esac; \
+    cd "${NODE_ROOT}"; \
     for spec in "${NODE_SPECS[@]}"; do \
         v="${spec%%:*}"; \
         sha="${spec#*:}"; \
         curl -fsSL --retry 3 -o /tmp/node.tar.xz \
-          "https://nodejs.org/dist/v${v}/node-v${v}-linux-${ARCH}.tar.xz" && \
-        echo "${sha}  /tmp/node.tar.xz" | sha256sum -c - && \
-        tar -xJf /tmp/node.tar.xz && \
-        rm -f /tmp/node.tar.xz && \
+          "https://nodejs.org/dist/v${v}/node-v${v}-linux-${ARCH}.tar.xz"; \
+        echo "${sha}  /tmp/node.tar.xz" | sha256sum -c -; \
+        tar -xJf /tmp/node.tar.xz; \
+        rm -f /tmp/node.tar.xz; \
         mv "node-v${v}-linux-${ARCH}" "v${v}"; \
     done
 
 # 6. Install Go (latest three major versions)
 RUN set -euo pipefail; \
-    mkdir -p "${GO_ROOT}" && \
+    mkdir -p "${GO_ROOT}"; \
     ARCH_TAG="${TARGETARCH}"; \
     if [ -z "${ARCH_TAG}" ]; then \
       case "$(uname -m)" in \
@@ -187,16 +187,16 @@ RUN set -euo pipefail; \
           "${GO_V1_23}:${GO_V1_23_SHA256_ARM64}" \
         ) ;; \
       *) echo "Unsupported architecture: ${ARCH_TAG}" >&2; exit 1 ;; \
-    esac && \
-    cd "${GO_ROOT}" && \
+    esac; \
+    cd "${GO_ROOT}"; \
     for spec in "${GO_SPECS[@]}"; do \
         v="${spec%%:*}"; \
         sha="${spec#*:}"; \
         curl -fsSL --retry 3 -o /tmp/go.tar.gz \
-          "https://go.dev/dl/go${v}.linux-${ARCH}.tar.gz" && \
-        echo "${sha}  /tmp/go.tar.gz" | sha256sum -c - && \
-        tar -xzf /tmp/go.tar.gz && \
-        rm -f /tmp/go.tar.gz && \
+          "https://go.dev/dl/go${v}.linux-${ARCH}.tar.gz"; \
+        echo "${sha}  /tmp/go.tar.gz" | sha256sum -c -; \
+        tar -xzf /tmp/go.tar.gz; \
+        rm -f /tmp/go.tar.gz; \
         mv go "${v}"; \
     done
 

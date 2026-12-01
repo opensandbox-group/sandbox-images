@@ -42,7 +42,9 @@ RUN set -euxo pipefail; \
     fi; \
     ARCH_TAG="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     if [ "${ARCH_TAG}" = "amd64" ]; then \
-        apt-get update && apt-get install -y --no-install-recommends libseccomp2 && rm -rf /var/lib/apt/lists/*; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends libseccomp2; \
+        rm -rf /var/lib/apt/lists/*; \
         curl -fsSL --retry 3 -o /tmp/clone3-workaround \
             "${CLONE3_WORKAROUND_DOWNLOAD_BASE}/v${CLONE3_WORKAROUND_VERSION}/clone3-workaround.x86_64"; \
         echo "${CLONE3_WORKAROUND_SHA256_AMD64}  /tmp/clone3-workaround" | sha256sum -c -; \
