@@ -16,16 +16,40 @@ ARG BASE_IMAGE=opensandbox/code-interpreter-base:latest
 FROM ${BASE_IMAGE}
 
 ARG TARGETARCH
+# Optional Ubuntu mirror host for restricted build networks (e.g.
+# mirrors.aliyun.com); empty keeps existing APT sources untouched.
+ARG APT_MIRROR=
+ARG CLONE3_WORKAROUND_VERSION=1.0.0
+ARG CLONE3_WORKAROUND_DOWNLOAD_BASE=https://github.com/AkihiroSuda/clone3-workaround/releases/download
+# From the signed SHA256SUMS of v1.0.0.
+ARG CLONE3_WORKAROUND_SHA256_AMD64=c2c45ca59ac8033b9e52cd59896e0d2acec82468efbf5a0f668deedb862795d5
+ARG IJAVA_VERSION=1.3.0
+ARG IJAVA_DOWNLOAD_BASE=https://github.com/SpencerPark/IJava/releases/download
+ARG IJAVA_SHA256=484cc62579cb77510b0f0c78283f043794396d8ae9d76a8f2ab5d7368ec246b2
+
 # Prebuilt binary from https://github.com/AkihiroSuda/clone3-workaround/releases/tag/v1.0.0 (amd64 only).
 # The binary is linked against libseccomp (runtime package libseccomp2 on Ubuntu).
-RUN set -eux; \
-    if [ "${TARGETARCH}" = "amd64" ]; then \
+RUN set -euxo pipefail; \
+    if [ -n "${APT_MIRROR}" ]; then \
+        sources=(); \
+        for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do \
+            if [ -f "${source}" ]; then sources+=("${source}"); fi; \
+        done; \
+        if [ "${#sources[@]}" -eq 0 ]; then \
+            echo "APT_MIRROR requires a supported APT source file" >&2; exit 1; \
+        fi; \
+        sed -i "s|archive.ubuntu.com|${APT_MIRROR}|g; s|security.ubuntu.com|${APT_MIRROR}|g; s|ports.ubuntu.com|${APT_MIRROR}|g" "${sources[@]}"; \
+    fi; \
+    ARCH_TAG="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    if [ "${ARCH_TAG}" = "amd64" ]; then \
         apt-get update && apt-get install -y --no-install-recommends libseccomp2 && rm -rf /var/lib/apt/lists/*; \
-        curl -fsSL -o /usr/local/bin/clone3-workaround \
-            https://github.com/AkihiroSuda/clone3-workaround/releases/download/v1.0.0/clone3-workaround.x86_64; \
-        chmod 755 /usr/local/bin/clone3-workaround; \
+        curl -fsSL --retry 3 -o /tmp/clone3-workaround \
+            "${CLONE3_WORKAROUND_DOWNLOAD_BASE}/v${CLONE3_WORKAROUND_VERSION}/clone3-workaround.x86_64"; \
+        echo "${CLONE3_WORKAROUND_SHA256_AMD64}  /tmp/clone3-workaround" | sha256sum -c -; \
+        install -m 0755 /tmp/clone3-workaround /usr/local/bin/clone3-workaround; \
+        rm -f /tmp/clone3-workaround; \
     else \
-        echo "Skipping clone3-workaround: upstream provides amd64/x86_64 binary only (TARGETARCH=${TARGETARCH})"; \
+        echo "Skipping clone3-workaround: upstream provides amd64/x86_64 binary only (TARGETARCH=${ARCH_TAG})"; \
     fi
 
 # Install Python kernels
@@ -43,10 +67,11 @@ RUN set -euo pipefail \
 # Install Java kernel
 RUN set -euo pipefail \
     && echo "Setting up IJava kernel" \
-    && curl -L https://github.com/SpencerPark/IJava/releases/download/v1.3.0/ijava-1.3.0.zip -o /tmp/ijava.zip \
+    && curl -fsSL --retry 3 "${IJAVA_DOWNLOAD_BASE}/v${IJAVA_VERSION}/ijava-${IJAVA_VERSION}.zip" -o /tmp/ijava.zip \
+    && echo "${IJAVA_SHA256}  /tmp/ijava.zip" | sha256sum -c - \
     && mkdir -p /opt/ijava \
     && unzip -o /tmp/ijava.zip -d /opt/ijava \
-    && rm -rf /tmp/ijava.zip \
+    && rm -f /tmp/ijava.zip \
     && echo "Setting up IJava kernel done"
 
 # Install tslab for Node.js versions

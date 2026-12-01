@@ -22,6 +22,7 @@ TAG="${TAG:-latest}"
 PUSH="${PUSH:-false}"
 PLATFORMS="${PLATFORMS:-}"
 GHCR_REPO="${GHCR_REPO:-}"
+APT_MIRROR="${APT_MIRROR:-}"
 BUILD_METADATA_FILE="${BUILD_METADATA_FILE:-build/code-interpreter-image-metadata.json}"
 BASE_BUILD_METADATA_FILE="${BASE_BUILD_METADATA_FILE:-build/code-interpreter-base-image-metadata.json}"
 
@@ -55,6 +56,10 @@ else
   # Use the daemon-backed builder so the second build can resolve the loaded base.
   LOCAL_BUILDER="$(docker context show 2>/dev/null || echo default)"
   BUILD_OPTS+=(--builder "${LOCAL_BUILDER:-default}" --load)
+fi
+
+if [[ -n "${APT_MIRROR}" ]]; then
+  BUILD_OPTS+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
 fi
 
 # 1. Build Base Image

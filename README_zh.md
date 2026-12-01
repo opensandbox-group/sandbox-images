@@ -204,6 +204,7 @@ source /opt/code-interpreter/code-interpreter-env.sh go
 | `PUSH` | `false` | 显式设为 `true` 时执行发版推送 |
 | `PLATFORMS` | 本地单架构为空（主机架构）；推送时为 `linux/amd64,linux/arm64` | 目标构建平台 |
 | `GHCR_REPO` | `""` | 可选 GHCR 仓库前缀（例如 `ghcr.io/opensandbox-group/opensandbox`） |
+| `APT_MIRROR` | `""` | 可选 Ubuntu APT 镜像源主机名（例如 `mirrors.aliyun.com`）；留空则保留默认 Ubuntu 源 |
 | `BUILD_METADATA_FILE` | `build/code-interpreter-image-metadata.json` | 主镜像元数据 JSON 输出路径 |
 | `BASE_BUILD_METADATA_FILE` | `build/code-interpreter-base-image-metadata.json` | 基础镜像元数据 JSON 输出路径 |
 
