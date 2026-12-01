@@ -15,6 +15,14 @@
 ARG BASE_IMAGE=opensandbox/code-interpreter-base:latest
 FROM ${BASE_IMAGE}
 
+LABEL org.opencontainers.image.source="https://github.com/opensandbox-group/sandbox-images" \
+      org.opencontainers.image.url="https://github.com/opensandbox-group/sandbox-images" \
+      org.opencontainers.image.documentation="https://github.com/opensandbox-group/sandbox-images#readme" \
+      org.opencontainers.image.vendor="OpenSandbox" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.title="OpenSandbox Code Interpreter" \
+      org.opencontainers.image.description="Multi-language Code Interpreter sandbox environment with Jupyter kernels for OpenSandbox."
+
 ARG TARGETARCH
 # Optional Ubuntu mirror host for restricted build networks (e.g.
 # mirrors.aliyun.com); empty keeps existing APT sources untouched.

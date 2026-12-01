@@ -12,6 +12,9 @@ on:
       release_tag:
         description: Validated semantic version release tag
         value: ${{ jobs.verify-source.outputs.release_tag }}
+      is_prerelease:
+        description: Whether the validated release tag is a semver prerelease ("true" or "false")
+        value: ${{ jobs.verify-source.outputs.is_prerelease }}
 
 permissions:
   contents: read
@@ -22,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.validate_tag.outputs.release_tag }}
+      is_prerelease: ${{ steps.validate_tag.outputs.is_prerelease }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -46,8 +50,15 @@ jobs:
             exit 1
           fi
 
+          if [[ "${REF_NAME}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
           echo "release_tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Validated release tag: ${REF_NAME}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Validated release tag: ${REF_NAME} (is_prerelease=${IS_PRERELEASE})"
 
       - name: Verify release commit is reachable from main
         run: scripts/release/verify-release-ref.sh

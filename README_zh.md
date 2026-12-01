@@ -205,6 +205,8 @@ source /opt/code-interpreter/code-interpreter-env.sh go
 | `PLATFORMS` | 本地单架构为空（主机架构）；推送时为 `linux/amd64,linux/arm64` | 目标构建平台 |
 | `GHCR_REPO` | `""` | 可选 GHCR 仓库前缀（例如 `ghcr.io/opensandbox-group/opensandbox`） |
 | `APT_MIRROR` | `""` | 可选 Ubuntu APT 镜像源主机名（例如 `mirrors.aliyun.com`）；留空则保留默认 Ubuntu 源 |
+| `OCI_VERSION` | `""` | 可选 `org.opencontainers.image.version` 标签 |
+| `OCI_REVISION` | `""` | 可选 `org.opencontainers.image.revision` 标签 |
 | `BUILD_METADATA_FILE` | `build/code-interpreter-image-metadata.json` | 主镜像元数据 JSON 输出路径 |
 | `BASE_BUILD_METADATA_FILE` | `build/code-interpreter-base-image-metadata.json` | 基础镜像元数据 JSON 输出路径 |
 
@@ -259,11 +261,23 @@ source /opt/code-interpreter/code-interpreter-env.sh go
 
 ## 发布流程与安全配置
 
+### 独立版本策略与 OpenSandbox 兼容性
+
+`sandbox-images` 采用独立的语义化版本标签（`vX.Y.Z`，例如 `v1.2.0`），与 OpenSandbox 平台/SDK 的 `release-*` 版本号（如 `release-1.2.0`、`release-1.2.1`、`release-1.3.0`）**相互独立**。OpenSandbox 主仓发布的是控制面与基础设施镜像（`server`、`execd`、`ingress`、`egress`、`controller` 等），而 `code-interpreter` 环境镜像在本仓库独立构建和发版。
+
+| `code-interpreter` 镜像标签 | 适配的 OpenSandbox 平台 / `execd` | 说明 |
+|:---|:---|:---|
+| `v1.1.0` | `1.1.x` – `1.2.x` | 使用历史固定默认 `JUPYTER_TOKEN` 回退；不含 OSEP-0018 init 加固适配 |
+| `v1.2.0`+ | `1.2.1`+ / `1.3.0`+ | 支持独立启动随机 Jupyter 令牌自动发现（需搭配 [OpenSandbox#2448](https://github.com/opensandbox-group/OpenSandbox/pull/2448)+ 的 `execd` 或显式传入 `JUPYTER_TOKEN`）、OSEP-0018 `execd_run_as_init` 适配、下载 SHA-256 校验与 `iproute2` |
+
 ### 发版触发与语义化版本策略
 
-- **明确版本标签**：发版必须推送符合 `vX.Y.Z` 格式的 Git 标签（例如 `v1.0.0`，可带预发布后缀如 `v1.0.0-rc.1`）或在 GitHub Actions 手动针对已有版本标签触发 `workflow_dispatch`。
-- **禁止自动发布 `:latest`**：发版工作流仅发布显式语义化版本标签，迁移阶段绝不自动覆盖生产环境 `:latest` 可变标签。
-- **标签校验与主分支祖先校验**：前置工作流（`.github/workflows/release-preflight.yml`）会在发版审批或构建前，严格校验 Ref 必须为语义化版本标签，并使用 `scripts/release/verify-release-ref.sh` 验证提交是否可从 `origin/main` 追溯。
+- **明确版本标签**：发版必须推送符合 `vX.Y.Z` 格式的 Git 标签（例如 `v1.2.0`，可带预发布后缀如 `v1.2.0-rc.1`）或在 GitHub Actions 手动针对已有版本标签触发 `workflow_dispatch`。
+- **正式版与预发布 `:latest` 策略**：
+  - **正式版**（`vX.Y.Z`）在 Docker Hub、ACR 和 GHCR 同步发布多架构 `vX.Y.Z`、单架构 `vX.Y.Z-amd64` / `vX.Y.Z-arm64`，并将 `:latest` 更新为完全相同的多架构 Manifest Digest，同时创建/更新标记为 Latest 的 GitHub Release。
+  - **预发布版本**（如 `vX.Y.Z-rc.1`）仅发布显式预发布标签，将 GitHub Release 标记为 prerelease，绝不修改 `:latest`。
+- **原生双架构发布链路**：发版工作流分别在原生 `amd64`（`ubuntu-latest`）和原生 `arm64`（`ubuntu-24.04-arm`）运行器上构建并通过 `./tests/smoke_test.sh` 后再推送单架构镜像，随后合并多架构 OCI Manifest Index、执行 Cosign 签名与 GitHub 来源证明、校验匿名拉取可用性并自动发布 GitHub Release。
+- **标签校验与主分支祖先校验**：前置工作流（`.github/workflows/release-preflight.yml`）会在发版审批或构建前，严格校验 Ref 必须为语义化版本标签、计算 `is_prerelease`，并使用 `scripts/release/verify-release-ref.sh` 验证提交是否可从 `origin/main` 追溯。
 - **并发控制**：锁定为 `group: release, cancel-in-progress: false`，防止并发冲突发版。
 
 ### 所需仓库凭证与环境配置
@@ -271,8 +285,8 @@ source /opt/code-interpreter/code-interpreter-env.sh go
 1. **Repository Secrets**：
    - `DOCKERHUB_USERNAME`, `DOCKERHUB_PASSWORD`: Docker Hub 账号与 Token
    - `ACR_USERNAME`, `ACR_PASSWORD`: 阿里云容器镜像服务账号与密码
-2. **GHCR 权限**：
-   - 使用 `GITHUB_TOKEN` 配合 `packages: write` 权限推送到 GitHub Container Registry。已存在的 GHCR 包还需要向本仓库授予 Actions 写入权限。
+2. **GHCR 权限与公开可见性**：
+   - 使用 `GITHUB_TOKEN` 配合 `packages: write` 权限推送到 GitHub Container Registry。Dockerfile 中声明了 `org.opencontainers.image.source=https://github.com/opensandbox-group/sandbox-images`，使 GHCR 包自动关联到本公开仓库。已存在的 GHCR 包还需向本仓库授予 Actions 写入权限，且需在组织 Package 设置中将可见性设为 **Public** 以支持匿名拉取。
 3. **受保护的环境（Protected Environment）**：
    - 仓库内配置名为 `release` 的 Environment，由指定审核人批准发版。
 
@@ -312,7 +326,7 @@ source /opt/code-interpreter/code-interpreter-env.sh go
 │   └── workflows/
 │       ├── ci.yml                      # CI 工作流：静态检查、回归测试、双架构原生构建与冒烟测试
 │       ├── release-preflight.yml       # 发版前置工作流：语义化版本校验、主分支可达性与环境审批
-│       └── release.yml                 # 发版工作流：多架构构建推送、Cosign 签名与来源证明
+│       └── release.yml                 # 发版工作流：原生双架构构建与冒烟测试、多架构 Manifest 合并、Cosign 签名、来源证明与 Release 发布
 ├── scripts/
 │   ├── code-interpreter-env.sh         # 语言版本运行时切换脚本
 │   ├── code-interpreter.sh             # 容器入口脚本与 Jupyter 启动

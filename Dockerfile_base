@@ -14,6 +14,14 @@
 
 FROM ubuntu:24.04
 
+LABEL org.opencontainers.image.source="https://github.com/opensandbox-group/sandbox-images" \
+      org.opencontainers.image.url="https://github.com/opensandbox-group/sandbox-images" \
+      org.opencontainers.image.documentation="https://github.com/opensandbox-group/sandbox-images#readme" \
+      org.opencontainers.image.vendor="OpenSandbox" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.title="OpenSandbox Code Interpreter Base" \
+      org.opencontainers.image.description="Multi-language base runtime image for OpenSandbox Code Interpreter (Python, Java, Node.js, Go)."
+
 ARG TARGETARCH
 # Optional Ubuntu mirror host for restricted build networks (e.g.
 # mirrors.aliyun.com); empty keeps the default Ubuntu sources.

@@ -23,6 +23,8 @@ PUSH="${PUSH:-false}"
 PLATFORMS="${PLATFORMS:-}"
 GHCR_REPO="${GHCR_REPO:-}"
 APT_MIRROR="${APT_MIRROR:-}"
+OCI_VERSION="${OCI_VERSION:-}"
+OCI_REVISION="${OCI_REVISION:-}"
 BUILD_METADATA_FILE="${BUILD_METADATA_FILE:-build/code-interpreter-image-metadata.json}"
 BASE_BUILD_METADATA_FILE="${BASE_BUILD_METADATA_FILE:-build/code-interpreter-base-image-metadata.json}"
 
@@ -60,6 +62,14 @@ fi
 
 if [[ -n "${APT_MIRROR}" ]]; then
   BUILD_OPTS+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
+fi
+
+if [[ -n "${OCI_VERSION}" ]]; then
+  BUILD_OPTS+=(--label "org.opencontainers.image.version=${OCI_VERSION}")
+fi
+
+if [[ -n "${OCI_REVISION}" ]]; then
+  BUILD_OPTS+=(--label "org.opencontainers.image.revision=${OCI_REVISION}")
 fi
 
 # 1. Build Base Image
