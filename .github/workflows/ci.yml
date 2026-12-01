@@ -53,15 +53,17 @@ jobs:
   build-and-smoke-test:
     name: Build & Smoke Test (${{ matrix.arch }})
     needs: lint-and-test
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             arch: amd64
+            apt_mirror: azure.archive.ubuntu.com
           - os: ubuntu-24.04-arm
             arch: arm64
+            apt_mirror: ""
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
@@ -75,8 +77,10 @@ jobs:
           df -h
 
       - name: Build Base and Main Images Locally
-        run: |
-          TAG=ci-test ./build.sh
+        env:
+          TAG: ci-test
+          APT_MIRROR: "${{ matrix.apt_mirror }}"
+        run: ./build.sh
 
       - name: Run Reusable Kernel Smoke Test
         run: |
