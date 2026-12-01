@@ -15,28 +15,67 @@
 FROM ubuntu:24.04
 
 ARG TARGETARCH
+# Optional Ubuntu mirror host for restricted build networks (e.g.
+# mirrors.aliyun.com); empty keeps the default Ubuntu sources.
+ARG APT_MIRROR=
+ARG MAVEN_VERSION=3.9.2
+# Verified against Apache official apache-maven-3.9.2-bin.tar.gz.sha512.
+ARG MAVEN_SHA256=809ef3220c6d179195c06c324cb9a6d34d8ecba566c5cfd8eb83167bc034117d
+ARG UV_VERSION=0.13.10
+ARG UV_DOWNLOAD_BASE=https://github.com/astral-sh/uv/releases/download
+ARG UV_SHA256_AMD64=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_SHA256_ARM64=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
+ARG NODE_V18=18.20.3
+ARG NODE_V18_SHA256_AMD64=ffd6147c263b81016742dc1e72dc68885a3ca9b441d9744f9b76cad362d0cc5f
+ARG NODE_V18_SHA256_ARM64=3c497c19ddbf75bab7fecb36ddf1738622f0ba244aa1e0aebc70e46daf1a0794
+ARG NODE_V20=20.14.0
+ARG NODE_V20_SHA256_AMD64=fedf8fa73b6f51c4ffcc5da8f86cd1ed381bc9dceae0829832c7d683a78b8e36
+ARG NODE_V20_SHA256_ARM64=8fb7012589850390ec658f58aaa11656031f64a7a8efb0b37607ca140cefe3a9
+ARG NODE_V22=22.2.0
+ARG NODE_V22_SHA256_AMD64=3544eee9cb1414d6e9003efd56bc807ffb0f4445d2fc383e1df04c3e5e72c91b
+ARG NODE_V22_SHA256_ARM64=e3d580cb7738dd9a0f8672f684de86b621d8755a6cf349df8c01b8dd875b59ab
+ARG GO_V1_25=1.25.5
+ARG GO_V1_25_SHA256_AMD64=9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b
+ARG GO_V1_25_SHA256_ARM64=b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9
+ARG GO_V1_24=1.24.11
+ARG GO_V1_24_SHA256_AMD64=bceca00afaac856bc48b4cc33db7cd9eb383c81811379faed3bdbc80edb0af65
+ARG GO_V1_24_SHA256_ARM64=beaf0f51cbe0bd71b8289b2b6fa96c0b11cd86aa58672691ef2f1de88eb621de
+ARG GO_V1_23=1.23.12
+ARG GO_V1_23_SHA256_AMD64=d3847fef834e9db11bf64e3fb34db9c04db14e068eeb064f49af747010454f90
+ARG GO_V1_23_SHA256_ARM64=52ce172f96e21da53b1ae9079808560d49b02ac86cecfa457217597f9bc28ab3
 
 # Use bash for RUN commands to support source and arrays
 SHELL ["/bin/bash", "-c"]
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
-    MAVEN_VERSION=3.9.2 \
+    MAVEN_VERSION=${MAVEN_VERSION} \
     MAVEN_HOME=/opt/maven \
     UV_PYTHON_INSTALL_DIR=/opt/python/versions \
     NODE_ROOT=/opt/node \
     GO_ROOT=/opt/go \
-    NODE_V18=18.20.3 \
-    NODE_V20=20.14.0 \
-    NODE_V22=22.2.0 \
-    GO_V1_25=1.25.5 \
-    GO_V1_24=1.24.11 \
-    GO_V1_23=1.23.12
+    NODE_V18=${NODE_V18} \
+    NODE_V20=${NODE_V20} \
+    NODE_V22=${NODE_V22} \
+    GO_V1_25=${GO_V1_25} \
+    GO_V1_24=${GO_V1_24} \
+    GO_V1_23=${GO_V1_23}
 
 # 1. Install common tools
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN set -euo pipefail; \
+    if [ -n "${APT_MIRROR}" ]; then \
+      sources=(); \
+      for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do \
+        if [ -f "${source}" ]; then sources+=("${source}"); fi; \
+      done; \
+      if [ "${#sources[@]}" -eq 0 ]; then \
+        echo "APT_MIRROR requires a supported APT source file" >&2; exit 1; \
+      fi; \
+      sed -i "s|archive.ubuntu.com|${APT_MIRROR}|g; s|security.ubuntu.com|${APT_MIRROR}|g; s|ports.ubuntu.com|${APT_MIRROR}|g" "${sources[@]}"; \
+    fi \
+    && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl wget git vim nano unzip zip tar build-essential \
-    software-properties-common gnupg lsb-release \
+    software-properties-common gnupg lsb-release iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Install Java (8, 11, 17, 21)
@@ -45,59 +84,120 @@ RUN add-apt-repository universe && apt-get update && apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 
 # 3. Install Maven
-RUN mkdir -p ${MAVEN_HOME} && \
-    curl -fsSL https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz \
-    | tar -xzC ${MAVEN_HOME} --strip-components=1 && \
-    ln -s ${MAVEN_HOME}/bin/mvn /usr/local/bin/mvn
+RUN set -euo pipefail; \
+    mkdir -p "${MAVEN_HOME}" && \
+    curl -fsSL --retry 3 -o /tmp/apache-maven.tar.gz \
+      "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" && \
+    echo "${MAVEN_SHA256}  /tmp/apache-maven.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/apache-maven.tar.gz -C "${MAVEN_HOME}" --strip-components=1 && \
+    rm -f /tmp/apache-maven.tar.gz && \
+    ln -s "${MAVEN_HOME}/bin/mvn" /usr/local/bin/mvn
 
 # 4. Install Python (3.10 - 3.14) using uv
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
-    mv /root/.local/bin/uv /usr/local/bin/uv && \
-    mv /root/.local/bin/uvx /usr/local/bin/uvx && \
+RUN set -euo pipefail; \
+    ARCH_TAG="${TARGETARCH}"; \
+    if [ -z "${ARCH_TAG}" ]; then \
+      case "$(uname -m)" in \
+        x86_64) ARCH_TAG="amd64" ;; \
+        aarch64) ARCH_TAG="arm64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+      esac; \
+    fi; \
+    case "${ARCH_TAG}" in \
+      "amd64") UV_ARCH="x86_64"; UV_SHA256="${UV_SHA256_AMD64}" ;; \
+      "arm64") UV_ARCH="aarch64"; UV_SHA256="${UV_SHA256_ARM64}" ;; \
+      *) echo "Unsupported architecture: ${ARCH_TAG}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 -o /tmp/uv.tar.gz \
+      "${UV_DOWNLOAD_BASE}/${UV_VERSION}/uv-${UV_ARCH}-unknown-linux-gnu.tar.gz" && \
+    echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - && \
+    mkdir -p /tmp/uv && \
+    tar -xzf /tmp/uv.tar.gz -C /tmp/uv --strip-components=1 && \
+    install -m 0755 /tmp/uv/uv /usr/local/bin/uv && \
+    install -m 0755 /tmp/uv/uvx /usr/local/bin/uvx && \
+    rm -rf /tmp/uv /tmp/uv.tar.gz && \
     mkdir -p /opt/python/versions && \
     uv python install 3.10 3.11 3.12 3.13 && \
     (uv python install 3.14 || echo "Python 3.14 skipped")
 
 # 5. Install Node.js (18, 20, 22)
-RUN mkdir -p ${NODE_ROOT} && \
-    ARCH="" && \
-    if [ -z "${TARGETARCH}" ]; then \
+RUN set -euo pipefail; \
+    mkdir -p "${NODE_ROOT}"; \
+    ARCH_TAG="${TARGETARCH}"; \
+    if [ -z "${ARCH_TAG}" ]; then \
       case "$(uname -m)" in \
-        x86_64) TARGETARCH="amd64" ;; \
-        aarch64) TARGETARCH="arm64" ;; \
-        *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;; \
+        x86_64) ARCH_TAG="amd64" ;; \
+        aarch64) ARCH_TAG="arm64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
       esac; \
-    fi && \
-    case "${TARGETARCH}" in \
-      "amd64") ARCH="x64" ;; \
-      "arm64") ARCH="arm64" ;; \
-      *) echo "Unsupported architecture: ${TARGETARCH}"; exit 1 ;; \
-    esac && \
-    cd ${NODE_ROOT} && \
-    for v in ${NODE_V18} ${NODE_V20} ${NODE_V22}; do \
-        curl -fsSL https://nodejs.org/dist/v${v}/node-v${v}-linux-${ARCH}.tar.xz | tar -xJ && \
-        mv node-v${v}-linux-${ARCH} v${v}; \
+    fi; \
+    case "${ARCH_TAG}" in \
+      "amd64") \
+        ARCH="x64"; \
+        NODE_SPECS=( \
+          "${NODE_V18}:${NODE_V18_SHA256_AMD64}" \
+          "${NODE_V20}:${NODE_V20_SHA256_AMD64}" \
+          "${NODE_V22}:${NODE_V22_SHA256_AMD64}" \
+        ) ;; \
+      "arm64") \
+        ARCH="arm64"; \
+        NODE_SPECS=( \
+          "${NODE_V18}:${NODE_V18_SHA256_ARM64}" \
+          "${NODE_V20}:${NODE_V20_SHA256_ARM64}" \
+          "${NODE_V22}:${NODE_V22_SHA256_ARM64}" \
+        ) ;; \
+      *) echo "Unsupported architecture: ${ARCH_TAG}" >&2; exit 1 ;; \
+    esac; \
+    cd "${NODE_ROOT}"; \
+    for spec in "${NODE_SPECS[@]}"; do \
+        v="${spec%%:*}"; \
+        sha="${spec#*:}"; \
+        curl -fsSL --retry 3 -o /tmp/node.tar.xz \
+          "https://nodejs.org/dist/v${v}/node-v${v}-linux-${ARCH}.tar.xz"; \
+        echo "${sha}  /tmp/node.tar.xz" | sha256sum -c -; \
+        tar -xJf /tmp/node.tar.xz; \
+        rm -f /tmp/node.tar.xz; \
+        mv "node-v${v}-linux-${ARCH}" "v${v}"; \
     done
 
 # 6. Install Go (latest three major versions)
-RUN mkdir -p ${GO_ROOT} && \
-    ARCH="" && \
-    if [ -z "${TARGETARCH}" ]; then \
+RUN set -euo pipefail; \
+    mkdir -p "${GO_ROOT}"; \
+    ARCH_TAG="${TARGETARCH}"; \
+    if [ -z "${ARCH_TAG}" ]; then \
       case "$(uname -m)" in \
-        x86_64) TARGETARCH="amd64" ;; \
-        aarch64) TARGETARCH="arm64" ;; \
-        *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;; \
+        x86_64) ARCH_TAG="amd64" ;; \
+        aarch64) ARCH_TAG="arm64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
       esac; \
-    fi && \
-    case "${TARGETARCH}" in \
-      "amd64") ARCH="amd64" ;; \
-      "arm64") ARCH="arm64" ;; \
-      *) echo "Unsupported architecture: ${TARGETARCH}"; exit 1 ;; \
-    esac && \
-    cd ${GO_ROOT} && \
-    for v in ${GO_V1_25} ${GO_V1_24} ${GO_V1_23}; do \
-        curl -fsSL https://go.dev/dl/go${v}.linux-${ARCH}.tar.gz | tar -xz && \
-        mv go ${v}; \
+    fi; \
+    case "${ARCH_TAG}" in \
+      "amd64") \
+        ARCH="amd64"; \
+        GO_SPECS=( \
+          "${GO_V1_25}:${GO_V1_25_SHA256_AMD64}" \
+          "${GO_V1_24}:${GO_V1_24_SHA256_AMD64}" \
+          "${GO_V1_23}:${GO_V1_23_SHA256_AMD64}" \
+        ) ;; \
+      "arm64") \
+        ARCH="arm64"; \
+        GO_SPECS=( \
+          "${GO_V1_25}:${GO_V1_25_SHA256_ARM64}" \
+          "${GO_V1_24}:${GO_V1_24_SHA256_ARM64}" \
+          "${GO_V1_23}:${GO_V1_23_SHA256_ARM64}" \
+        ) ;; \
+      *) echo "Unsupported architecture: ${ARCH_TAG}" >&2; exit 1 ;; \
+    esac; \
+    cd "${GO_ROOT}"; \
+    for spec in "${GO_SPECS[@]}"; do \
+        v="${spec%%:*}"; \
+        sha="${spec#*:}"; \
+        curl -fsSL --retry 3 -o /tmp/go.tar.gz \
+          "https://go.dev/dl/go${v}.linux-${ARCH}.tar.gz"; \
+        echo "${sha}  /tmp/go.tar.gz" | sha256sum -c -; \
+        tar -xzf /tmp/go.tar.gz; \
+        rm -f /tmp/go.tar.gz; \
+        mv go "${v}"; \
     done
 
 # 7. Configure defaults & env script

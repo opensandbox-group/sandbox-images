@@ -204,6 +204,7 @@ The `./build.sh` script automates building both base and main images sequentiall
 | `PUSH` | `false` | Explicitly set to `true` for release publishing |
 | `PLATFORMS` | Empty (host) on local; `linux/amd64,linux/arm64` on publish | Target platform(s) |
 | `GHCR_REPO` | `""` | Optional GHCR prefix (e.g. `ghcr.io/opensandbox-group/opensandbox`) |
+| `APT_MIRROR` | `""` | Optional Ubuntu APT mirror host (e.g. `mirrors.aliyun.com`); empty keeps the default Ubuntu sources |
 | `BUILD_METADATA_FILE` | `build/code-interpreter-image-metadata.json` | Main image metadata JSON destination |
 | `BASE_BUILD_METADATA_FILE` | `build/code-interpreter-base-image-metadata.json` | Base image metadata JSON destination |
 
