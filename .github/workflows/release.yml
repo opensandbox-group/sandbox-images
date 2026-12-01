@@ -88,42 +88,44 @@ jobs:
           ARCH_TAG: "${{ needs.preflight.outputs.release_tag }}-${{ matrix.arch }}"
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
 
           acr_prefix="sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox"
           ghcr_prefix="ghcr.io/opensandbox-group/opensandbox"
 
           push_and_inspect() {
-            local local_ref="$1"
-            local inspect_ref="$2"
+            local out_var="$1"
+            local local_ref="$2"
+            local inspect_ref="$3"
             local digest=""
             docker push "${local_ref}"
             digest="$(docker buildx imagetools inspect "${inspect_ref}" --format '{{.Manifest.Digest}}')"
             if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::Invalid digest '${digest}' for ${inspect_ref}"
-              exit 1
+              return 1
             fi
-            printf '%s\n' "${digest}"
+            printf -v "${out_var}" '%s' "${digest}"
           }
 
-          base_dockerhub_digest="$(push_and_inspect \
+          push_and_inspect base_dockerhub_digest \
             "opensandbox/code-interpreter-base:${ARCH_TAG}" \
-            "docker.io/opensandbox/code-interpreter-base:${ARCH_TAG}")"
-          base_acr_digest="$(push_and_inspect \
+            "docker.io/opensandbox/code-interpreter-base:${ARCH_TAG}"
+          push_and_inspect base_acr_digest \
             "${acr_prefix}/code-interpreter-base:${ARCH_TAG}" \
-            "${acr_prefix}/code-interpreter-base:${ARCH_TAG}")"
-          base_ghcr_digest="$(push_and_inspect \
+            "${acr_prefix}/code-interpreter-base:${ARCH_TAG}"
+          push_and_inspect base_ghcr_digest \
             "${ghcr_prefix}/code-interpreter-base:${ARCH_TAG}" \
-            "${ghcr_prefix}/code-interpreter-base:${ARCH_TAG}")"
+            "${ghcr_prefix}/code-interpreter-base:${ARCH_TAG}"
 
-          main_dockerhub_digest="$(push_and_inspect \
+          push_and_inspect main_dockerhub_digest \
             "opensandbox/code-interpreter:${ARCH_TAG}" \
-            "docker.io/opensandbox/code-interpreter:${ARCH_TAG}")"
-          main_acr_digest="$(push_and_inspect \
+            "docker.io/opensandbox/code-interpreter:${ARCH_TAG}"
+          push_and_inspect main_acr_digest \
             "${acr_prefix}/code-interpreter:${ARCH_TAG}" \
-            "${acr_prefix}/code-interpreter:${ARCH_TAG}")"
-          main_ghcr_digest="$(push_and_inspect \
+            "${acr_prefix}/code-interpreter:${ARCH_TAG}"
+          push_and_inspect main_ghcr_digest \
             "${ghcr_prefix}/code-interpreter:${ARCH_TAG}" \
-            "${ghcr_prefix}/code-interpreter:${ARCH_TAG}")"
+            "${ghcr_prefix}/code-interpreter:${ARCH_TAG}"
 
           jq -n \
             --arg arch "${ARCH}" \
@@ -204,6 +206,7 @@ jobs:
           IS_PRERELEASE: "${{ needs.preflight.outputs.is_prerelease }}"
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
 
           amd64_json="release-digests/digests-amd64/digests-amd64.json"
           arm64_json="release-digests/digests-arm64/digests-arm64.json"
@@ -216,9 +219,10 @@ jobs:
           main_ghcr="ghcr.io/opensandbox-group/opensandbox/code-interpreter"
 
           merge_and_verify() {
-            local repo="$1"
-            local amd64_digest="$2"
-            local arm64_digest="$3"
+            local out_var="$1"
+            local repo="$2"
+            local amd64_digest="$3"
+            local arm64_digest="$4"
             local tag_args=(-t "${repo}:${RELEASE_TAG}")
             local multi_digest=""
             local latest_digest=""
@@ -235,18 +239,18 @@ jobs:
             multi_digest="$(docker buildx imagetools inspect "${repo}:${RELEASE_TAG}" --format '{{.Manifest.Digest}}')"
             if [[ ! "${multi_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::Invalid multi-arch digest '${multi_digest}' for ${repo}:${RELEASE_TAG}"
-              exit 1
+              return 1
             fi
 
             if [[ "${IS_PRERELEASE}" == "false" ]]; then
               latest_digest="$(docker buildx imagetools inspect "${repo}:latest" --format '{{.Manifest.Digest}}')"
               if [[ "${latest_digest}" != "${multi_digest}" ]]; then
                 echo "::error::${repo}:latest digest (${latest_digest}) does not match ${RELEASE_TAG} (${multi_digest})"
-                exit 1
+                return 1
               fi
             fi
 
-            printf '%s\n' "${multi_digest}"
+            printf -v "${out_var}" '%s' "${multi_digest}"
           }
 
           base_amd64_dockerhub="$(jq -r '.base.dockerhub' "${amd64_json}")"
@@ -263,13 +267,13 @@ jobs:
           main_amd64_ghcr="$(jq -r '.main.ghcr' "${amd64_json}")"
           main_arm64_ghcr="$(jq -r '.main.ghcr' "${arm64_json}")"
 
-          base_dockerhub_digest="$(merge_and_verify "${base_dockerhub}" "${base_amd64_dockerhub}" "${base_arm64_dockerhub}")"
-          base_acr_digest="$(merge_and_verify "${base_acr}" "${base_amd64_acr}" "${base_arm64_acr}")"
-          base_ghcr_digest="$(merge_and_verify "${base_ghcr}" "${base_amd64_ghcr}" "${base_arm64_ghcr}")"
+          merge_and_verify base_dockerhub_digest "${base_dockerhub}" "${base_amd64_dockerhub}" "${base_arm64_dockerhub}"
+          merge_and_verify base_acr_digest "${base_acr}" "${base_amd64_acr}" "${base_arm64_acr}"
+          merge_and_verify base_ghcr_digest "${base_ghcr}" "${base_amd64_ghcr}" "${base_arm64_ghcr}"
 
-          main_dockerhub_digest="$(merge_and_verify "${main_dockerhub}" "${main_amd64_dockerhub}" "${main_arm64_dockerhub}")"
-          main_acr_digest="$(merge_and_verify "${main_acr}" "${main_amd64_acr}" "${main_arm64_acr}")"
-          main_ghcr_digest="$(merge_and_verify "${main_ghcr}" "${main_amd64_ghcr}" "${main_arm64_ghcr}")"
+          merge_and_verify main_dockerhub_digest "${main_dockerhub}" "${main_amd64_dockerhub}" "${main_arm64_dockerhub}"
+          merge_and_verify main_acr_digest "${main_acr}" "${main_amd64_acr}" "${main_arm64_acr}"
+          merge_and_verify main_ghcr_digest "${main_ghcr}" "${main_amd64_ghcr}" "${main_arm64_ghcr}"
 
           {
             echo "base_dockerhub=${base_dockerhub}"
@@ -391,7 +395,7 @@ jobs:
             status_code="$(curl -sS -o /dev/null -w '%{http_code}' \
               -H 'Authorization: Bearer QQ==' \
               -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
-              "https://ghcr.io/v2/opensandbox-group/opensandbox/${img}/manifests/${RELEASE_TAG}")"
+              "https://ghcr.io/v2/opensandbox-group/opensandbox/${img}/manifests/${RELEASE_TAG}" || echo "000")"
             if [[ "${status_code}" == "200" ]]; then
               echo "GHCR anonymous pull check passed for opensandbox/${img}:${RELEASE_TAG} (HTTP 200)."
             else
@@ -411,6 +415,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+          GH_REPO: "${{ github.repository }}"
           RELEASE_TAG: "${{ needs.preflight.outputs.release_tag }}"
           IS_PRERELEASE: "${{ needs.preflight.outputs.is_prerelease }}"
           BASE_DOCKERHUB: "${{ steps.manifests.outputs.base_dockerhub }}"
@@ -491,7 +496,7 @@ jobs:
 
               ```bash
               cosign verify \\
-                --certificate-identity-regexp '^https://github\\.com/opensandbox-group/sandbox-images/\\.github/workflows/release\\.yml@refs/tags/{tag}$' \\
+                --certificate-identity 'https://github.com/opensandbox-group/sandbox-images/.github/workflows/release.yml@refs/tags/{tag}' \\
                 --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
                 {main_dh}@{main_dh_dig}
 
