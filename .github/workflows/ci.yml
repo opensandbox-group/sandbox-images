@@ -50,6 +50,9 @@ jobs:
         run: |
           bash tests/test_code_interpreter_node_setup.sh
 
+      - name: Run Runtime Environment Regression Test
+        run: bash tests/test_code_interpreter_env.sh
+
   build-and-smoke-test:
     name: Build & Smoke Test (${{ matrix.arch }})
     needs: lint-and-test
