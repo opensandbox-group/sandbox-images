@@ -129,42 +129,24 @@ function switch_go() {
 	fi
 }
 
-# Main logic
-LANG=$1
-VER=$2
-
-if [ -z "$LANG" ]; then
+case "${1:-}" in
+"")
 	usage
-	return
-fi
-
-case $LANG in
+	;;
 python)
-	if [ -z "$VER" ]; then
-		VER=$DEFAULT_PY_VERSION
-	fi
-	switch_python $VER
+	switch_python "${2:-$DEFAULT_PY_VERSION}"
 	;;
 java)
-	if [ -z "$VER" ]; then
-		VER=$DEFAULT_JAVA_VERSION
-	fi
-	switch_java $VER
+	switch_java "${2:-$DEFAULT_JAVA_VERSION}"
 	;;
 node)
-	if [ -z "$VER" ]; then
-		VER=$DEFAULT_NODE_VERSION
-	fi
-	switch_node $VER
+	switch_node "${2:-$DEFAULT_NODE_VERSION}"
 	;;
 go)
-	if [ -z "$VER" ]; then
-		VER=$DEFAULT_GO_VERSION
-	fi
-	switch_go $VER
+	switch_go "${2:-$DEFAULT_GO_VERSION}"
 	;;
 *)
-	echo "Unsupported language: $LANG"
+	echo "Unsupported language: $1"
 	usage
 	;;
 esac
